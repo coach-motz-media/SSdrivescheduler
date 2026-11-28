@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { headers } from "next/headers";
-import { db, loadGroups, type ClassRow, type StudentRow } from "@/lib/db";
+import { db, loadGroups, loadInstructors, shortName, type ClassRow, type StudentRow } from "@/lib/db";
+import CalendarButtons from "@/components/CalendarButtons";
 import { fmtDate, fmtRange } from "@/lib/format";
 import RankForm, { type RankGroup } from "./RankForm";
 
@@ -43,6 +44,8 @@ export default async function StudentPage({
 
   if (placement) {
     const group = groups.find((g) => g.id === placement.group_id);
+    const instructors = new Map(((await loadInstructors()) ?? []).map((i) => [i.id, i]));
+    const office = cls.office_phone || process.env.NEXT_PUBLIC_OFFICE_PHONE || "";
     const { data: mates } = await db()
       .from("placements")
       .select("students(first_name, last_name)")
@@ -61,13 +64,27 @@ export default async function StudentPage({
             {placement.rank_got ? `This was your choice #${placement.rank_got}. ` : ""}
             {partners.length ? `Driving partner: ${partners.join(", ")}.` : "Your driving partner hasn't been placed yet. Check back here later."}
           </p>
+          {cls.location && <p><b>Meet at:</b> {cls.location}</p>}
           <ul className="drv">
-            {group?.drives.map((d, i) => (
-              <li key={i}><b>{fmtDate(d.drive_date)}</b><span className="nowrap">{fmtRange(d.start_time, d.end_time)}</span></li>
-            ))}
+            {group?.drives.map((d, i) => {
+              const inst = d.instructor_id ? instructors.get(d.instructor_id) : undefined;
+              return (
+                <li key={i}>
+                  <b>{fmtDate(d.drive_date)}</b>
+                  <span>
+                    <span className="nowrap">{fmtRange(d.start_time, d.end_time)}</span>
+                    {inst && <><br /><span className="small" style={{ color: "#c9cbc6" }}>Instructor: {shortName(inst.name)}{inst.phone ? ` · ${inst.phone}` : ""}</span></>}
+                  </span>
+                </li>
+              );
+            })}
           </ul>
         </div>
-        <p className="small">Can&apos;t make one of these drives? Contact the drivers ed office. Your spot can only be changed by them.</p>
+        <CalendarButtons url={`${link}/calendar.ics`} />
+        <p className="small">
+          Bring your instruction permit to every drive. Questions about drive times? Call your driving instructor first.
+          {office ? ` Drivers Ed office: ${office}.` : ""} Your spot can only be changed by the office.
+        </p>
         {saveLink}
       </div>
     );

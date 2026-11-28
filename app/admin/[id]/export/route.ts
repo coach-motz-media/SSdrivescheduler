@@ -1,4 +1,4 @@
-import { db, loadGroups, loadPlacements, type ClassRow, type StudentRow } from "@/lib/db";
+import { db, loadGroups, loadInstructors, loadPlacements, type ClassRow, type StudentRow } from "@/lib/db";
 import { isAdmin } from "@/lib/auth";
 import { fmtDate, fmtRange } from "@/lib/format";
 
@@ -21,6 +21,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const students = (data ?? []) as StudentRow[];
   const placements = new Map((await loadPlacements(students.map((s) => s.id))).map((p) => [p.student_id, p]));
   const origin = new URL(req.url).origin;
+  const instName = new Map(((await loadInstructors()) ?? []).map((i) => [i.id, i.name]));
   const maxDrives = Math.max(0, ...groups.map((g) => g.drives.length));
 
   const rows: unknown[][] = [[
@@ -34,7 +35,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     rows.push([
       s.last_name, s.first_name, s.gender, s.partner_pref, s.parent_name, s.parent_email, s.student_email, s.phone,
       status, g?.name ?? "", p?.rank_got ?? "",
-      ...Array.from({ length: maxDrives }, (_, i) => (g?.drives[i] ? `${fmtDate(g.drives[i].drive_date)} ${fmtRange(g.drives[i].start_time, g.drives[i].end_time)}` : "")),
+      ...Array.from({ length: maxDrives }, (_, i) => (g?.drives[i] ? `${fmtDate(g.drives[i].drive_date)} ${fmtRange(g.drives[i].start_time, g.drives[i].end_time)}${g.drives[i].instructor_id ? ` (${instName.get(g.drives[i].instructor_id as string) ?? ""})` : ""}` : "")),
       `${origin}/s/${s.token}`,
     ]);
   }

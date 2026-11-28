@@ -44,10 +44,16 @@ export async function createClass(fd: FormData) {
 export async function updateClass(id: string, fd: FormData) {
   await requireAdmin();
   const name = String(fd.get("name") ?? "").trim().slice(0, 100);
-  const { error } = await db()
-    .from("classes")
-    .update({ ...(name ? { name } : {}), seats_per_group: num(fd.get("seats"), 1, 10, 2), min_ranks: num(fd.get("min_ranks"), 1, 20, 3) })
-    .eq("id", id);
+  const basic = { ...(name ? { name } : {}), seats_per_group: num(fd.get("seats"), 1, 10, 2), min_ranks: num(fd.get("min_ranks"), 1, 20, 3) };
+  const extra = {
+    location: String(fd.get("location") ?? "").trim().slice(0, 200) || null,
+    office_phone: String(fd.get("office_phone") ?? "").trim().slice(0, 30) || null,
+  };
+  let { error } = await db().from("classes").update({ ...basic, ...extra }).eq("id", id);
+  if (error) {
+    ({ error } = await db().from("classes").update(basic).eq("id", id));
+    if (!error) msg(id, "Settings saved. Location and office phone need the instructor setup SQL (0002) to be run first.");
+  }
   if (error) err(id, "Could not save settings.");
   msg(id, "Settings saved.");
 }
@@ -120,4 +126,54 @@ export async function deleteStudent(id: string, studentId: string) {
   await db().from("students").delete().eq("id", studentId).eq("class_id", id);
   const { data: filled } = await db().rpc("fill_waitlist", { p_class: id });
   msg(id, `Student deleted.${filled ? ` ${filled} waitlisted student(s) placed automatically.` : ""}`);
+}
+
+// ---------- Instructors ----------
+
+function backToInstructors(q: string): never {
+  redirect(`/admin/instructors?${q}`);
+}
+
+export async function createInstructor(fd: FormData) {
+  await requireAdmin();
+  const name = String(fd.get("name") ?? "").trim().slice(0, 80);
+  if (!name) backToInstructors("error=" + encodeURIComponent("Enter the instructor's name."));
+  const { error } = await db().from("instructors").insert({
+    name,
+    email: String(fd.get("email") ?? "").trim().slice(0, 120) || null,
+    phone: String(fd.get("phone") ?? "").trim().slice(0, 30) || null,
+  });
+  if (error) backToInstructors("error=" + encodeURIComponent("Could not add the instructor. Has the instructor setup SQL been run?"));
+  backToInstructors("msg=" + encodeURIComponent(`${name} added. Send them their availability link.`));
+}
+
+export async function setInstructorActive(instructorId: string, active: boolean) {
+  await requireAdmin();
+  await db().from("instructors").update({ active }).eq("id", instructorId);
+  if (!active) await db().from("drives").update({ instructor_id: null, assign_method: null }).eq("instructor_id", instructorId).eq("assign_method", "auto");
+  backToInstructors("msg=" + encodeURIComponent(active ? "Instructor turned back on." : "Instructor turned off and removed from their auto-assigned drives."));
+}
+
+export async function deleteInstructor(instructorId: string) {
+  await requireAdmin();
+  await db().from("instructors").delete().eq("id", instructorId);
+  backToInstructors("msg=" + encodeURIComponent("Instructor deleted. Their drives are open again."));
+}
+
+export async function autoAssignInstructors(id: string) {
+  await requireAdmin();
+  const { data, error } = await db().rpc("assign_instructors", { p_class: id });
+  if (error) err(id, "Could not assign instructors. Has the instructor setup SQL been run?");
+  const r = data as { drives: number; covered: number; unfilled: number };
+  msg(id, `Instructors assigned: ${r.covered} of ${r.drives} drives covered${r.unfilled ? `, ${r.unfilled} still need someone` : ""}. Your manual picks were kept.`);
+}
+
+export async function setDriveInstructor(id: string, driveId: string, fd: FormData) {
+  await requireAdmin();
+  const v = String(fd.get("instructor_id") ?? "");
+  const { data, error } = await db().rpc("set_drive_instructor", { p_drive: driveId, p_instructor: v || null });
+  if (error) err(id, "Could not change the instructor.");
+  const res = data as { status: string; message?: string };
+  if (res.status !== "ok") err(id, res.message ?? "Could not change the instructor.");
+  msg(id, v ? "Instructor set for that drive." : "Drive cleared.");
 }

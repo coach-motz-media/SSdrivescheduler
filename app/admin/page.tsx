@@ -36,7 +36,10 @@ export default async function AdminHome({ searchParams }: { searchParams: Promis
     <div>
       <div className="bar" style={{ justifyContent: "space-between" }}>
         <h1 style={{ margin: 0 }}>Classes</h1>
-        <form action={logout}><button type="submit">Sign out</button></form>
+        <div className="inline">
+          <Link className="btn" href="/admin/instructors">Instructors</Link>
+          <form action={logout}><button type="submit">Sign out</button></form>
+        </div>
       </div>
       {error && <p className="notice bad" role="alert">{error}</p>}
       {classes.length === 0 ? (
