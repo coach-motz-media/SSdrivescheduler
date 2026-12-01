@@ -24,7 +24,7 @@ export function officeEmail(): string {
 
 const school = () => process.env.NEXT_PUBLIC_SCHOOL_NAME || "Drivers Ed";
 
-let transport: nodemailer.Transporter | null = null;
+let transport: { sendMail: (o: nodemailer.SendMailOptions) => Promise<unknown> } | null = null;
 
 export async function sendEmail(mail: Mail): Promise<{ ok: boolean; error?: string }> {
   const to = mail.to.filter(Boolean);

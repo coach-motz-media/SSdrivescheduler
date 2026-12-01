@@ -61,10 +61,16 @@ export type Placement = { student_id: string; group_id: string; rank_got: number
 export async function loadGroups(classId: string): Promise<GroupRow[]> {
   const run = (cols: string) =>
     db().from("groups").select(`id, name, sort, drives(${cols})`).eq("class_id", classId).order("sort").order("name");
-  let { data, error } = await run("id, drive_date, start_time, end_time, instructor_id, assign_method");
-  if (error) ({ data, error } = await run("id, drive_date, start_time, end_time"));
+  const full = await run("id, drive_date, start_time, end_time, instructor_id, assign_method");
+  let data = full.data as unknown as GroupRow[] | null;
+  let error = full.error;
+  if (error) {
+    const basic = await run("id, drive_date, start_time, end_time");
+    data = basic.data as unknown as GroupRow[] | null;
+    error = basic.error;
+  }
   if (error) throw error;
-  return ((data ?? []) as unknown as GroupRow[]).map((g) => ({
+  return (data ?? []).map((g) => ({
     ...g,
     drives: [...(g.drives ?? [])].sort((a, b) => (a.drive_date + a.start_time).localeCompare(b.drive_date + b.start_time)),
   }));
@@ -89,10 +95,16 @@ export async function loadPlacements(studentIds: string[]): Promise<Placement[]>
   const out: Placement[] = [];
   for (let i = 0; i < studentIds.length; i += 300) {
     const ids = studentIds.slice(i, i + 300);
-    let { data, error } = await db().from("placements").select("student_id, group_id, rank_got, method, notified_at").in("student_id", ids);
-    if (error) ({ data, error } = await db().from("placements").select("student_id, group_id, rank_got, method").in("student_id", ids));
+    const full = await db().from("placements").select("student_id, group_id, rank_got, method, notified_at").in("student_id", ids);
+    let rows = (full.data ?? null) as unknown as Placement[] | null;
+    let error = full.error;
+    if (error) {
+      const basic = await db().from("placements").select("student_id, group_id, rank_got, method").in("student_id", ids);
+      rows = (basic.data ?? null) as unknown as Placement[] | null;
+      error = basic.error;
+    }
     if (error) throw error;
-    out.push(...((data ?? []) as Placement[]));
+    out.push(...(rows ?? []));
   }
   return out;
 }

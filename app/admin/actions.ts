@@ -51,12 +51,12 @@ export async function updateClass(id: string, fd: FormData) {
     location: String(fd.get("location") ?? "").trim().slice(0, 200) || null,
     office_phone: String(fd.get("office_phone") ?? "").trim().slice(0, 30) || null,
   };
-  let { error } = await db().from("classes").update({ ...basic, ...extra }).eq("id", id);
-  if (error) {
-    ({ error } = await db().from("classes").update(basic).eq("id", id));
-    if (!error) msg(id, "Settings saved. Location and office phone need the instructor setup SQL (0002) to be run first.");
+  const first = await db().from("classes").update({ ...basic, ...extra }).eq("id", id);
+  if (first.error) {
+    const second = await db().from("classes").update(basic).eq("id", id);
+    if (second.error) err(id, "Could not save settings.");
+    msg(id, "Settings saved. Location and office phone need the instructor setup SQL (0002) to be run first.");
   }
-  if (error) err(id, "Could not save settings.");
   msg(id, "Settings saved.");
 }
 
