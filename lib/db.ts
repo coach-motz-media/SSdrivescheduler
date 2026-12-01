@@ -54,7 +54,7 @@ export type StudentRow = {
   created_at: string;
 };
 
-export type Placement = { student_id: string; group_id: string; rank_got: number | null; method: "auto" | "manual" };
+export type Placement = { student_id: string; group_id: string; rank_got: number | null; method: "auto" | "manual"; notified_at?: string | null };
 
 /** Groups for a class with their drives sorted by date and time. Works before the
  *  instructor setup SQL (0002) has been run, just without instructor details. */
@@ -86,10 +86,13 @@ export function shortName(name: string): string {
 /** All placements for the given students. */
 export async function loadPlacements(studentIds: string[]): Promise<Placement[]> {
   if (studentIds.length === 0) return [];
-  const { data, error } = await db()
-    .from("placements")
-    .select("student_id, group_id, rank_got, method")
-    .in("student_id", studentIds);
-  if (error) throw error;
-  return (data ?? []) as Placement[];
+  const out: Placement[] = [];
+  for (let i = 0; i < studentIds.length; i += 300) {
+    const ids = studentIds.slice(i, i + 300);
+    let { data, error } = await db().from("placements").select("student_id, group_id, rank_got, method, notified_at").in("student_id", ids);
+    if (error) ({ data, error } = await db().from("placements").select("student_id, group_id, rank_got, method").in("student_id", ids));
+    if (error) throw error;
+    out.push(...((data ?? []) as Placement[]));
+  }
+  return out;
 }

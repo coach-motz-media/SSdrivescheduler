@@ -43,6 +43,24 @@ Create a new private repo and upload this folder's contents (not the zip itself)
 ### 4. Install on a phone
 Open the URL in Chrome on Android → ⋮ menu → **Add to Home screen** / **Install app**. On iPhone: Safari → Share → **Add to Home Screen**.
 
+## Emails (optional, recommended)
+
+When turned on, families get their schedule by email as soon as they are placed (and again if moved), and the office gets the full schedule plus a spreadsheet when a class fills.
+
+Emails are sent from the Street Smarts Gmail account:
+1. Sign in to that Gmail account, go to **Google Account → Security**, and turn on **2-Step Verification** if it isn't already.
+2. Search the account settings for **App passwords**, create one named "Drive scheduler", and copy the 16-letter password.
+3. In Vercel → Settings → Environment Variables, add:
+   - `GMAIL_USER` = the Gmail address (e.g. StreetSmartsIowa@gmail.com)
+   - `GMAIL_APP_PASSWORD` = the 16-letter app password
+   - `OFFICE_EMAIL` (optional) = where "class is full" emails go; defaults to StreetSmartsIowa@gmail.com
+4. Redeploy. The class page's **Emails** box will show the email buttons.
+
+## Database updates
+
+Run each file in `supabase/migrations/` once, in order, in the Supabase SQL Editor:
+`0001_schema.sql`, `0002_instructors.sql`, `0003_emails_and_group_instructor.sql`.
+
 ## Running a class
 
 1. `/admin` → sign in → **New class** (set students per group and how many groups each student must rank).

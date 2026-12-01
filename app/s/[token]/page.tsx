@@ -2,10 +2,12 @@ import { notFound } from "next/navigation";
 import { headers } from "next/headers";
 import { db, loadGroups, loadInstructors, shortName, type ClassRow, type StudentRow } from "@/lib/db";
 import CalendarButtons from "@/components/CalendarButtons";
+import { emailConfigured } from "@/lib/email";
 import { fmtDate, fmtRange } from "@/lib/format";
 import RankForm, { type RankGroup } from "./RankForm";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 export default async function StudentPage({
   params,
@@ -81,6 +83,7 @@ export default async function StudentPage({
           </ul>
         </div>
         <CalendarButtons url={`${link}/calendar.ics`} />
+        {emailConfigured() && <p className="small">A copy of this schedule was emailed to {student.parent_email}.</p>}
         <p className="small">
           Bring your instruction permit to every drive. Questions about drive times? Call your driving instructor first.
           {office ? ` Drivers Ed office: ${office}.` : ""} Your spot can only be changed by the office.

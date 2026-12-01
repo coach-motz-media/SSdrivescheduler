@@ -3,11 +3,14 @@ import { notFound, redirect } from "next/navigation";
 import { headers } from "next/headers";
 import { db, loadGroups, loadInstructors, loadPlacements, type ClassRow, type StudentRow } from "@/lib/db";
 import { isAdmin } from "@/lib/auth";
-import { fmtDate, fmtRange, STATUS_LABEL } from "@/lib/format";
+import { fmtDate, fmtRange, nextGroupName, STATUS_LABEL } from "@/lib/format";
+import WeeklyFill from "@/components/WeeklyFill";
+import { emailConfigured, officeEmail } from "@/lib/email";
 import ConfirmButton from "@/components/ConfirmButton";
-import { addGroups, autoAssignInstructors, deleteGroup, deleteStudent, moveStudent, setDriveInstructor, setStatus, unplaceStudent, updateClass } from "../actions";
+import { addDrive, addGroupQuick, addGroups, autoAssignInstructors, copyGroup, deleteDrive, emailAllFamilies, emailOffice, resendStudentEmail, deleteGroup, deleteStudent, moveStudent, setDriveInstructor, setGroupInstructor, setStatus, unplaceStudent, updateClass } from "../actions";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const UUID = /^[0-9a-f-]{36}$/i;
 
@@ -16,11 +19,12 @@ export default async function ClassPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ msg?: string; error?: string }>;
+  searchParams: Promise<{ msg?: string; error?: string; t?: string }>;
 }) {
   if (!(await isAdmin())) redirect("/admin");
   const { id } = await params;
-  const { msg, error } = await searchParams;
+  const { msg, error, t } = await searchParams;
+  const [lastStart, lastEnd] = (t ?? "").split("-");
   if (!UUID.test(id)) notFound();
 
   const { data: cls } = await db().from("classes").select("*").eq("id", id).maybeSingle<ClassRow>();
@@ -45,6 +49,8 @@ export default async function ClassPage({
     }
   }
   const totalDrives = allDriveIds.length;
+  const suggestedName = nextGroupName(groups.map((g) => g.name));
+  const hhmm = (v?: string) => (v && /^\d{2}:\d{2}/.test(v) ? v.slice(0, 5) : "");
   const coveredDrives = groups.reduce((n, g) => n + g.drives.filter((d) => d.instructor_id).length, 0);
   const placements = await loadPlacements(students.map((s) => s.id));
   const placeOf = new Map(placements.map((p) => [p.student_id, p]));
@@ -112,6 +118,29 @@ export default async function ClassPage({
       )}
 
       <div className="box">
+        <h2 style={{ marginTop: 0 }}>Emails</h2>
+        {emailConfigured() ? (
+          <>
+            <p className="small">
+              Families get their schedule by email the moment they&apos;re placed, and again if you move them. When every seat is filled,
+              the full schedule and a spreadsheet go to {officeEmail()} automatically.
+            </p>
+            <div className="bar">
+              <form action={emailAllFamilies.bind(null, id)}>
+                <ConfirmButton className="" question={`Email all ${placed} placed families their current schedule (with instructors)?`}>Email all families their schedule</ConfirmButton>
+              </form>
+              <form action={emailOffice.bind(null, id)}><button type="submit">Email schedule to office now</button></form>
+            </div>
+          </>
+        ) : (
+          <p className="small">
+            Email isn&apos;t turned on yet. Once it is, families get their schedule by email when they&apos;re placed, and {officeEmail()} gets the full
+            schedule when the class fills. Setup: add GMAIL_USER and GMAIL_APP_PASSWORD in Vercel (see README).
+          </p>
+        )}
+      </div>
+
+      <div className="box">
         <h2 style={{ marginTop: 0 }}>Instructors</h2>
         {instructors === null ? (
           <p className="small">Instructor assignment needs a one-time database update: run <code>supabase/migrations/0002_instructors.sql</code> in Supabase.</p>
@@ -143,6 +172,22 @@ export default async function ClassPage({
                 <h3>{g.name}</h3>
                 <span className="seats" style={full ? { color: "var(--stop)" } : undefined}>{members.length}/{cls.seats_per_group} filled</span>
               </header>
+              {instructors && instructors.length > 0 && g.drives.length > 0 && (
+                <form action={setGroupInstructor.bind(null, id, g.id)} className="inline" style={{ background: "var(--card)", padding: "8px 10px", borderRadius: 8 }}>
+                  <label className="small" style={{ fontWeight: 700 }} htmlFor={`gi-${g.id}`}>Instructor for all drives</label>
+                  <select id={`gi-${g.id}`} name="instructor_id" defaultValue={(() => {
+                    const ids = [...new Set(g.drives.map((d) => d.instructor_id ?? ""))];
+                    return ids.length === 1 ? ids[0] : "";
+                  })()}>
+                    <option value="">{g.drives.every((d) => !d.instructor_id) ? "Choose…" : "Clear all / mixed"}</option>
+                    {instructors.filter((x) => x.active).map((x) => {
+                      const can = g.drives.filter((d) => d.id && availByDrive.get(d.id)?.has(x.id)).length;
+                      return <option key={x.id} value={x.id}>{x.name}{can ? ` (available ${can}/${g.drives.length})` : ""}</option>;
+                    })}
+                  </select>
+                  <button className="x go" type="submit">Set group</button>
+                </form>
+              )}
               <ul className="drv">
                 {g.drives.map((d, i) => {
                   const avail = d.id ? availByDrive.get(d.id) : undefined;
@@ -179,6 +224,37 @@ export default async function ClassPage({
               <p className="small" style={{ margin: 0 }}>
                 {members.length ? members.map((s) => `${s.first_name} ${s.last_name}${placeOf.get(s.id)?.method === "manual" ? " (moved)" : ""}`).join(" & ") : "Nobody yet"}
               </p>
+              <details>
+                <summary className="small">Edit dates or copy this group</summary>
+                <ul className="drv" style={{ marginTop: 6 }}>
+                  {g.drives.map((d) => d.id && (
+                    <li key={d.id}>
+                      <b>{fmtDate(d.drive_date)}</b>
+                      <form action={deleteDrive.bind(null, id, d.id)} className="inline">
+                        <span className="nowrap small">{fmtRange(d.start_time, d.end_time)}</span>
+                        <ConfirmButton question={`Remove the ${fmtDate(d.drive_date)} drive from ${g.name}?`}>Remove</ConfirmButton>
+                      </form>
+                    </li>
+                  ))}
+                </ul>
+                <form action={addDrive.bind(null, id, g.id)} style={{ marginTop: 8 }}>
+                  <div className="inline">
+                    <input name="dates" placeholder="Add date(s): 12/18" aria-label="Dates to add" style={{ minHeight: 36, padding: "4px 8px", fontSize: 14, width: 150 }} />
+                    <input name="start" type="time" defaultValue={g.drives[0]?.start_time.slice(0, 5) ?? "15:45"} aria-label="Start" style={{ minHeight: 36, padding: "4px 8px", fontSize: 14 }} />
+                    <input name="end" type="time" defaultValue={g.drives[0]?.end_time.slice(0, 5) ?? "17:45"} aria-label="End" style={{ minHeight: 36, padding: "4px 8px", fontSize: 14 }} />
+                    <button className="x" type="submit">Add</button>
+                  </div>
+                </form>
+                <form action={copyGroup.bind(null, id, g.id)} style={{ marginTop: 10 }}>
+                  <p className="small" style={{ margin: "0 0 4px" }}>Copy these dates to a new group (leave times blank to keep them):</p>
+                  <div className="inline">
+                    <input name="name" defaultValue={suggestedName} aria-label="New group name" style={{ minHeight: 36, padding: "4px 8px", fontSize: 14, width: 110 }} />
+                    <input name="start" type="time" aria-label="New start time" style={{ minHeight: 36, padding: "4px 8px", fontSize: 14 }} />
+                    <input name="end" type="time" aria-label="New end time" style={{ minHeight: 36, padding: "4px 8px", fontSize: 14 }} />
+                    <button className="x" type="submit">Copy</button>
+                  </div>
+                </form>
+              </details>
               {members.length === 0 && (
                 <form action={deleteGroup.bind(null, id, g.id)}>
                   <ConfirmButton question={`Delete ${g.name} and its drive times?`}>Delete group</ConfirmButton>
@@ -189,14 +265,33 @@ export default async function ClassPage({
         })}
       </div>
 
-      <form action={addGroups.bind(null, id)} className="box" style={{ marginTop: 16 }}>
-        <h3>Add groups and drive times</h3>
-        <p className="small">
-          One drive per line: group name, date, start time, end time. Copy straight from a spreadsheet (tabs work) or type with commas. Lines for an existing group add to it.
-        </p>
-        <textarea name="rows" placeholder={"Group 1, 12/5/2026, 9:00 AM, 11:00 AM\nGroup 1, 12/9/2026, 4:15 PM, 6:15 PM\nGroup 2, 12/6/2026, 1:00 PM, 3:00 PM"} />
-        <div className="bar"><button className="go" type="submit">Add drive times</button></div>
+      <form id="add-group" action={addGroupQuick.bind(null, id)} className="box" style={{ marginTop: 16 }}>
+        <h3>Add a group</h3>
+        {t !== undefined && msg && <p className="notice good" role="status">{msg}</p>}
+        {t !== undefined && error && <p className="notice bad" role="alert">{error}</p>}
+        <p className="small">One group at a time: name, time, then all its dates. After you add one, the form keeps the same times for the next.</p>
+        <div className="row">
+          <label>Group name<input name="name" defaultValue={suggestedName} required /></label>
+          <label>Start time<input name="start" type="time" defaultValue={hhmm(lastStart) || "15:45"} required /></label>
+          <label>End time<input name="end" type="time" defaultValue={hhmm(lastEnd) || "17:45"} required /></label>
+        </div>
+        <label htmlFor="dates-input">Dates</label>
+        <textarea
+          id="dates-input"
+          name="dates"
+          style={{ minHeight: 90, fontFamily: "inherit", fontSize: 16, width: "100%", marginTop: 4 }}
+          placeholder={"12/10, 12/11, 12/19, 12/20, 1/9, 1/10\nThe year is optional. Different time on one date: Sat 12/19 9-11 AM"}
+        />
+        <WeeklyFill target="dates-input" />
+        <div className="bar"><button className="go" type="submit">Add group</button></div>
+        <details>
+          <summary className="small">Paste many groups from a spreadsheet instead</summary>
+          <p className="small">One drive per line: group name, date, start time, end time. Tabs or commas both work.</p>
+          <textarea name="rows" form="paste-form" placeholder={"Option 7, 11/30/2026, 3:45 PM, 5:45 PM\nOption 7, 12/7/2026, 3:45 PM, 5:45 PM"} />
+          <div className="bar"><button type="submit" form="paste-form">Add pasted rows</button></div>
+        </details>
       </form>
+      <form id="paste-form" action={addGroups.bind(null, id)} />
 
       <h2>Students ({students.length})</h2>
       <div className="scroll">
@@ -241,6 +336,13 @@ export default async function ClassPage({
                   </td>
                   <td>
                     <div className="inline">
+                      {p && emailConfigured() && (
+                        <form action={resendStudentEmail.bind(null, id, s.id)}>
+                          <button className="x" type="submit" title={p.notified_at ? `Last emailed ${new Date(p.notified_at).toLocaleString("en-US", { timeZone: "America/Chicago" })}` : "Not emailed yet"}>
+                            {p.notified_at ? "Resend email" : "Send email"}
+                          </button>
+                        </form>
+                      )}
                       {p && (
                         <form action={unplaceStudent.bind(null, id, s.id)}>
                           <ConfirmButton question={`Take ${s.first_name} out of ${groupName.get(p.group_id)}? The spot goes to the waitlist.`}>Unplace</ConfirmButton>
