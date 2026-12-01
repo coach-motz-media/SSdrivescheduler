@@ -4,6 +4,7 @@ import { fmtDate, fmtRange } from "@/lib/format";
 import { calendarLinks } from "@/lib/ics";
 import { buildClassCsv } from "@/lib/csv";
 import { emailConfigured, escHtml, officeEmail, sendEmail } from "@/lib/email";
+import { loadConflicts, tbdSet } from "@/lib/tbd";
 
 const school = () => process.env.NEXT_PUBLIC_SCHOOL_NAME || "Drivers Ed";
 
@@ -20,7 +21,7 @@ const btn = (href: string, label: string, primary = false) =>
     primary ? "background:#f5c400;color:#17181a" : "background:#eeeeea;color:#17181a"
   }">${escHtml(label)}</a>`;
 
-function studentEmail(s: StudentRow, cls: ClassRow, g: GroupRow, inst: Map<string, Instructor>, partners: string[], base: string) {
+function studentEmail(s: StudentRow, cls: ClassRow, g: GroupRow, inst: Map<string, Instructor>, partners: string[], base: string, tbd: Set<string>) {
   const page = `${base}/s/${s.token}`;
   const cal = calendarLinks(`${page}/calendar.ics`);
   const office = cls.office_phone || process.env.NEXT_PUBLIC_OFFICE_PHONE || "";
@@ -28,6 +29,12 @@ function studentEmail(s: StudentRow, cls: ClassRow, g: GroupRow, inst: Map<strin
   const rows = drives
     .map((d, i) => {
       const who = d.instructor_id ? inst.get(d.instructor_id) : undefined;
+      if (d.id && tbd.has(d.id)) {
+        return {
+          html: `<tr><td style="padding:8px 10px;border-top:1px solid #e2e2dc;font-weight:700;white-space:nowrap">${i + 1}. To be determined</td><td colspan="2" style="padding:8px 10px;border-top:1px solid #e2e2dc;color:#596068">${escHtml(fmtDate(d.drive_date))} has a conflict. The office will set a new date and let you know.</td></tr>`,
+          text: `${i + 1}. To be determined (${fmtDate(d.drive_date)} has a conflict; the office will set a new date)`,
+        };
+      }
       return {
         html: `<tr><td style="padding:8px 10px;border-top:1px solid #e2e2dc;font-weight:700;white-space:nowrap">${i + 1}. ${escHtml(fmtDate(d.drive_date))}</td><td style="padding:8px 10px;border-top:1px solid #e2e2dc;white-space:nowrap">${escHtml(fmtRange(d.start_time, d.end_time))}</td><td style="padding:8px 10px;border-top:1px solid #e2e2dc">${who ? `${escHtml(shortName(who.name))}${who.phone ? `<br><span style="color:#596068">${escHtml(who.phone)}</span>` : ""}` : '<span style="color:#596068">To be announced</span>'}</td></tr>`,
         text: `${i + 1}. ${fmtDate(d.drive_date)}  ${fmtRange(d.start_time, d.end_time)}${who ? `  (instructor: ${shortName(who.name)}${who.phone ? `, ${who.phone}` : ""})` : ""}`,
@@ -86,6 +93,7 @@ export async function notifyPending(classId: string, base?: string): Promise<{ s
     .from("placements")
     .select("student_id, group_id, students(first_name, last_name)")
     .in("group_id", [...new Set(pending.map((p) => p.group_id as string))]);
+  const conflicts = await loadConflicts(groups.flatMap((g) => g.drives.map((d) => d.id)).filter(Boolean) as string[]);
 
   let sent = 0, failed = 0;
   for (const p of pending) {
@@ -97,7 +105,8 @@ export async function notifyPending(classId: string, base?: string): Promise<{ s
       .map((x) => (Array.isArray(x.students) ? x.students[0] : x.students) as { first_name: string; last_name: string } | null)
       .filter(Boolean)
       .map((x) => shortName(`${x!.first_name} ${x!.last_name}`));
-    const mail = studentEmail(s, cls, g, inst, partners, origin);
+    const ids = (all ?? []).filter((x) => x.group_id === p.group_id).map((x) => x.student_id as string);
+    const mail = studentEmail(s, cls, g, inst, partners, origin, tbdSet(g.drives, ids, conflicts));
     const r = await sendEmail({ to: [s.parent_email], cc: s.student_email ? [s.student_email] : [], ...mail });
     if (r.ok) {
       sent++;
@@ -117,8 +126,9 @@ export async function emailOfficeSchedule(classId: string, reason: "filled" | "m
   const inst = new Map(((await loadInstructors()) ?? []).map((i) => [i.id, i]));
   const { data: placed } = await db()
     .from("placements")
-    .select("group_id, students!inner(first_name, last_name, phone, class_id)")
+    .select("group_id, student_id, students!inner(first_name, last_name, phone, class_id)")
     .eq("students.class_id", classId);
+  const conflicts = await loadConflicts(groups.flatMap((g) => g.drives.map((d) => d.id)).filter(Boolean) as string[]);
   const kidsIn = (gid: string) =>
     (placed ?? [])
       .filter((p) => p.group_id === gid)
@@ -129,10 +139,11 @@ export async function emailOfficeSchedule(classId: string, reason: "filled" | "m
       const drives = sortDrives(g.drives);
       const names = [...new Set(drives.map((d) => (d.instructor_id ? inst.get(d.instructor_id)?.name : "") ?? ""))].filter(Boolean);
       const kids = kidsIn(g.id);
+      const tbd = tbdSet(g.drives, (placed ?? []).filter((p) => p.group_id === g.id).map((p) => p.student_id as string), conflicts);
       return `<div style="border:1px solid #e2e2dc;border-radius:10px;padding:10px 14px;margin:0 0 10px">
         <div style="font-weight:800;font-size:17px;border-bottom:3px solid #f5c400;padding-bottom:4px;margin-bottom:6px">${escHtml(g.name)}${names.length ? ` <span style="font-weight:400;font-size:14px">· ${escHtml(names.join(", "))}</span>` : ""}</div>
         <div>${kids.length ? kids.map((k) => `${escHtml(k.first_name)} ${escHtml(k.last_name)}${k.phone ? ` – ${escHtml(k.phone)}` : ""}`).join("<br>") : '<span style="color:#596068">Open</span>'}</div>
-        <div style="margin-top:6px;color:#333">${drives.map((d) => `${escHtml(fmtDate(d.drive_date))} ${escHtml(fmtRange(d.start_time, d.end_time))}`).join("<br>")}</div>
+        <div style="margin-top:6px;color:#333">${drives.map((d) => (d.id && tbd.has(d.id) ? `<b>TBD</b> <s>${escHtml(fmtDate(d.drive_date))}</s>` : `${escHtml(fmtDate(d.drive_date))} ${escHtml(fmtRange(d.start_time, d.end_time))}`)).join("<br>")}</div>
       </div>`;
     })
     .join("");

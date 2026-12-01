@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { db } from "@/lib/db";
 import { passwordOk, requireAdmin, signIn, signOut } from "@/lib/auth";
-import { parseDateList, parseDriveRows, parseTime } from "@/lib/format";
+import { parseDateList, parseDateLoose, parseDriveRows, parseTime } from "@/lib/format";
 import { afterPlacementChange, emailOfficeSchedule, notifyPending } from "@/lib/notify";
 import { emailConfigured, officeEmail } from "@/lib/email";
 
@@ -168,9 +168,35 @@ export async function deleteInstructor(instructorId: string) {
 export async function autoAssignInstructors(id: string) {
   await requireAdmin();
   const { data, error } = await db().rpc("assign_instructors", { p_class: id });
-  if (error) err(id, "Could not assign instructors. Has the instructor setup SQL been run?");
-  const r = data as { drives: number; covered: number; unfilled: number };
-  msg(id, `Instructors assigned: ${r.covered} of ${r.drives} drives covered${r.unfilled ? `, ${r.unfilled} still need someone` : ""}. Your manual picks were kept.`);
+  if (error) err(id, "Could not assign instructors. Has the latest setup SQL been run?");
+  const r = data as { groups?: number; full_groups?: number; drives: number; covered: number; tbd?: number; unfilled?: number };
+  const tbd = r.tbd ?? r.unfilled ?? 0;
+  msg(
+    id,
+    r.groups !== undefined
+      ? `Each group now has one instructor. ${r.full_groups} of ${r.groups} groups have all their drives covered; ${tbd} drive${tbd === 1 ? " is" : "s are"} TBD (the instructor or a student can't make that date). Your hand-picked instructors were kept.`
+      : `Instructors assigned: ${r.covered} of ${r.drives} drives covered. Your manual picks were kept.`
+  );
+}
+
+export async function rescheduleDrive(id: string, driveId: string, fd: FormData) {
+  await requireAdmin();
+  const date = parseDateLoose(String(fd.get("date") ?? ""));
+  const start = parseTime(String(fd.get("start") ?? ""));
+  const end = parseTime(String(fd.get("end") ?? ""));
+  if (!date) err(id, "Enter the new date, like 12/22.");
+  if (!start || !end || end <= start) err(id, "Enter a start and end time (end after start).");
+  const { data, error } = await db().rpc("reschedule_drive", { p_drive: driveId, p_date: date, p_start: start, p_end: end });
+  if (error) err(id, "Could not reschedule. Has the latest setup SQL (0004) been run?");
+  const r = data as { status: string; message?: string; instructor_kept?: boolean };
+  if (r.status !== "ok") err(id, r.message ?? "Could not reschedule.");
+  // Let the families know the new date.
+  const { data: d } = await db().from("drives").select("group_id").eq("id", driveId).single();
+  if (d?.group_id) {
+    await db().from("placements").update({ notified_at: null }).eq("group_id", d.group_id as string);
+    await afterPlacementChange(id);
+  }
+  msg(id, `Drive moved to the new date${r.instructor_kept ? " with the same instructor" : ". The group's instructor isn't free then, so pick one for that drive"}.${emailConfigured() ? " The families were emailed the updated schedule." : ""}`);
 }
 
 export async function setDriveInstructor(id: string, driveId: string, fd: FormData) {

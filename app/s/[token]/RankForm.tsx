@@ -9,12 +9,14 @@ export type RankGroup = {
   name: string;
   seatsLeft: number;
   available: boolean;
-  drives: { date: string; time: string }[];
+  drives: { id?: string; date: string; time: string }[];
 };
 
 export default function RankForm({ token, groups, minRanks }: { token: string; groups: RankGroup[]; minRanks: number }) {
   const router = useRouter();
   const [ranked, setRanked] = useState<string[]>([]);
+  const [cant, setCant] = useState<string[]>([]);
+  const toggleCant = (id: string) => setCant((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
   const [message, setMessage] = useState<{ kind: "bad" | "good"; text: string } | null>(null);
   const [pending, startTransition] = useTransition();
 
@@ -43,7 +45,8 @@ export default function RankForm({ token, groups, minRanks }: { token: string; g
       return;
     }
     startTransition(async () => {
-      const res = await submitRanks(token, ranked);
+      const keep = new Set(ranked.flatMap((gid) => byId.get(gid)?.drives.map((d) => d.id ?? "") ?? []));
+      const res = await submitRanks(token, ranked, cant.filter((id) => keep.has(id)));
       if (res.status === "error") {
         setMessage({ kind: "bad", text: res.message ?? "Something went wrong." });
         router.refresh();
@@ -66,10 +69,28 @@ export default function RankForm({ token, groups, minRanks }: { token: string; g
           <span className="seats">{g.available ? `${g.seatsLeft} spot${g.seatsLeft === 1 ? "" : "s"} left` : g.seatsLeft > 0 ? "Not available to you" : "Full"}</span>
         </header>
         <ul className="drv">
-          {g.drives.map((d, i) => (
-            <li key={i}><b>{d.date}</b><span className="nowrap">{d.time}</span></li>
-          ))}
+          {g.drives.map((d, i) => {
+            const off = d.id ? cant.includes(d.id) : false;
+            return (
+              <li key={i} style={off ? { opacity: 0.6 } : undefined}>
+                <b style={off ? { textDecoration: "line-through" } : undefined}>{d.date}</b>
+                <span className="inline" style={{ justifyContent: "space-between" }}>
+                  <span className="nowrap" style={off ? { textDecoration: "line-through" } : undefined}>{d.time}</span>
+                  {canAdd && d.id && (
+                    <button type="button" className="x" aria-pressed={off} onClick={() => toggleCant(d.id as string)} style={off ? { color: "var(--stop)" } : undefined}>
+                      {off ? "Can't make it ✕" : "Can't make it?"}
+                    </button>
+                  )}
+                </span>
+              </li>
+            );
+          })}
         </ul>
+        {canAdd && g.drives.some((d) => d.id && cant.includes(d.id)) && (
+          <p className="small" style={{ margin: 0 }}>
+            You can make {g.drives.filter((d) => !(d.id && cant.includes(d.id))).length} of {g.drives.length}. Dates you can&apos;t make become &quot;to be determined&quot; and the office will reschedule them.
+          </p>
+        )}
         {canAdd && (
           picked ? (
             <button type="button" onClick={() => remove(g.id)}>Remove from my list (#{ranked.indexOf(g.id) + 1})</button>

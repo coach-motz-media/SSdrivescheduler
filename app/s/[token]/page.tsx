@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 import { db, loadGroups, loadInstructors, shortName, type ClassRow, type StudentRow } from "@/lib/db";
 import CalendarButtons from "@/components/CalendarButtons";
 import { emailConfigured } from "@/lib/email";
+import { loadConflicts, tbdReason } from "@/lib/tbd";
 import { fmtDate, fmtRange } from "@/lib/format";
 import RankForm, { type RankGroup } from "./RankForm";
 
@@ -48,6 +49,10 @@ export default async function StudentPage({
     const group = groups.find((g) => g.id === placement.group_id);
     const instructors = new Map(((await loadInstructors()) ?? []).map((i) => [i.id, i]));
     const office = cls.office_phone || process.env.NEXT_PUBLIC_OFFICE_PHONE || "";
+    const { data: groupMates } = await db().from("placements").select("student_id").eq("group_id", placement.group_id);
+    const groupIds = (groupMates ?? []).map((m) => m.student_id as string);
+    const conflicts = await loadConflicts((group?.drives ?? []).map((d) => d.id).filter(Boolean) as string[]);
+    const anyAssigned = (group?.drives ?? []).some((d) => d.instructor_id);
     const { data: mates } = await db()
       .from("placements")
       .select("students(first_name, last_name)")
@@ -70,12 +75,19 @@ export default async function StudentPage({
           <ul className="drv">
             {group?.drives.map((d, i) => {
               const inst = d.instructor_id ? instructors.get(d.instructor_id) : undefined;
+              const why = tbdReason(d, groupIds, conflicts);
+              const tbd = why && (why.kind === "student" || anyAssigned);
               return (
                 <li key={i}>
-                  <b>{fmtDate(d.drive_date)}</b>
+                  <b style={tbd ? { textDecoration: "line-through", opacity: 0.6 } : undefined}>{fmtDate(d.drive_date)}</b>
                   <span>
-                    <span className="nowrap">{fmtRange(d.start_time, d.end_time)}</span>
-                    {inst && <><br /><span className="small" style={{ color: "#c9cbc6" }}>Instructor: {shortName(inst.name)}{inst.phone ? ` · ${inst.phone}` : ""}</span></>}
+                    {tbd ? (
+                      <span style={{ color: "var(--sign)", fontWeight: 700 }}>To be determined</span>
+                    ) : (
+                      <span className="nowrap">{fmtRange(d.start_time, d.end_time)}</span>
+                    )}
+                    {tbd && <><br /><span className="small" style={{ color: "#c9cbc6" }}>This date has a conflict. The office will set a new date and let you know.</span></>}
+                    {!tbd && inst && <><br /><span className="small" style={{ color: "#c9cbc6" }}>Instructor: {shortName(inst.name)}{inst.phone ? ` · ${inst.phone}` : ""}</span></>}
                   </span>
                 </li>
               );
@@ -124,7 +136,7 @@ export default async function StudentPage({
     name: g.name,
     seatsLeft: Math.max(0, availMap.get(g.id)?.seats_left ?? 0),
     available: availMap.get(g.id)?.available ?? false,
-    drives: g.drives.map((d) => ({ date: fmtDate(d.drive_date), time: fmtRange(d.start_time, d.end_time) })),
+    drives: g.drives.map((d) => ({ id: d.id, date: fmtDate(d.drive_date), time: fmtRange(d.start_time, d.end_time) })),
   }));
 
   return (

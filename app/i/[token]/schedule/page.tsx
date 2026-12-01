@@ -5,6 +5,7 @@ import { db, loadGroups, type ClassRow, type GroupRow, type Instructor } from "@
 import { fmtDate, fmtRange } from "@/lib/format";
 import CalendarButtons from "@/components/CalendarButtons";
 import PrintButton from "@/components/PrintButton";
+import { loadConflicts, tbdSet } from "@/lib/tbd";
 
 export const dynamic = "force-dynamic";
 
@@ -34,17 +35,19 @@ export default async function InstructorSchedule({ params }: { params: Promise<{
   const { data: clsData } = await db().from("classes").select("*").neq("status", "closed").order("created_at");
   const classes = (clsData ?? []) as ClassRow[];
 
-  const sections: { cls: ClassRow; cards: { g: GroupRow; drives: GroupRow["drives"]; kids: Kid[] }[] }[] = [];
+  const sections: { cls: ClassRow; cards: { g: GroupRow; drives: GroupRow["drives"]; kids: Kid[]; tbd: Set<string> }[] }[] = [];
   for (const c of classes) {
     const groups = (await loadGroups(c.id)).filter((g) => g.drives.some((d) => d.instructor_id === me.id));
     if (!groups.length) continue;
     const { data: placed } = await db()
       .from("placements")
-      .select("group_id, students(first_name, last_name, phone, parent_name)")
+      .select("group_id, student_id, students(first_name, last_name, phone, parent_name)")
       .in("group_id", groups.map((g) => g.id));
+    const conflicts = await loadConflicts(groups.flatMap((g) => g.drives.map((d) => d.id)).filter(Boolean) as string[]);
     const cards = groups
       .map((g) => ({
         g,
+        tbd: tbdSet(g.drives, (placed ?? []).filter((p) => p.group_id === g.id).map((p) => p.student_id as string), conflicts),
         drives: g.drives.filter((d) => d.instructor_id === me.id),
         kids: (placed ?? [])
           .filter((p) => p.group_id === g.id)
@@ -54,7 +57,7 @@ export default async function InstructorSchedule({ params }: { params: Promise<{
       .sort((a, b) => (a.drives[0].drive_date + a.drives[0].start_time).localeCompare(b.drives[0].drive_date + b.drives[0].start_time));
     sections.push({ cls: c, cards });
   }
-  const total = sections.reduce((n, s) => n + s.cards.reduce((m, c) => m + c.drives.length, 0), 0);
+  const total = sections.reduce((n, s) => n + s.cards.reduce((m, c) => m + c.drives.filter((d) => !(d.id && c.tbd.has(d.id))).length, 0), 0);
   const students = sections.reduce((n, s) => n + s.cards.reduce((m, c) => m + c.kids.length, 0), 0);
 
   return (
@@ -81,7 +84,7 @@ export default async function InstructorSchedule({ params }: { params: Promise<{
               <p className="small">Families are told: questions about drive times, call your driving instructor first.</p>
             </div>
             <div className="cards">
-              {cards.map(({ g, drives, kids }) => (
+              {cards.map(({ g, drives, kids, tbd }) => (
                 <article key={g.id} className="card">
                   <header>
                     <h3>{g.name}</h3>
@@ -98,13 +101,22 @@ export default async function InstructorSchedule({ params }: { params: Promise<{
                     ))}
                   </ol>
                   <ul className="dates">
-                    {drives.map((d, i) => (
-                      <li key={i}><b>{fmtDate(d.drive_date)}</b> <span>{fmtRange(d.start_time, d.end_time)}</span></li>
-                    ))}
+                    {g.drives.map((d, i) => {
+                      const isTbd = d.id ? tbd.has(d.id) : false;
+                      const mine = d.instructor_id === me.id;
+                      return (
+                        <li key={i}>
+                          {isTbd ? (
+                            <><b>TBD</b> <span><s>{fmtDate(d.drive_date)}</s> · to be rescheduled</span></>
+                          ) : mine ? (
+                            <><b>{fmtDate(d.drive_date)}</b> <span>{fmtRange(d.start_time, d.end_time)}</span></>
+                          ) : (
+                            <><b>{fmtDate(d.drive_date)}</b> <span>{fmtRange(d.start_time, d.end_time)} · another instructor</span></>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
-                  {drives.length < g.drives.length && (
-                    <p className="small">{g.drives.length - drives.length} other drive(s) in this group are with another instructor.</p>
-                  )}
                 </article>
               ))}
             </div>

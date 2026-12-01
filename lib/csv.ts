@@ -1,5 +1,6 @@
 import { db, loadGroups, loadInstructors, loadPlacements, type ClassRow, type StudentRow } from "@/lib/db";
 import { fmtDate, fmtRange } from "@/lib/format";
+import { loadConflicts, tbdSet } from "@/lib/tbd";
 
 const cell = (v: unknown) => {
   let s = String(v ?? "");
@@ -15,6 +16,8 @@ export async function buildClassCsv(cls: ClassRow, origin: string): Promise<{ cs
   const placements = new Map((await loadPlacements(students.map((s) => s.id))).map((p) => [p.student_id, p]));
   const instName = new Map(((await loadInstructors()) ?? []).map((i) => [i.id, i.name]));
   const maxDrives = Math.max(0, ...groups.map((g) => g.drives.length));
+  const conflicts = await loadConflicts(groups.flatMap((g) => g.drives.map((d) => d.id)).filter(Boolean) as string[]);
+  const tbdByGroup = new Map(groups.map((g) => [g.id, tbdSet(g.drives, students.filter((s) => placements.get(s.id)?.group_id === g.id).map((s) => s.id), conflicts)]));
 
   const rows: unknown[][] = [[
     "Group", "Last name", "First name", "Phone", "Parent name", "Parent email", "Student email", "Gender", "Partner preference",
@@ -34,6 +37,7 @@ export async function buildClassCsv(cls: ClassRow, origin: string): Promise<{ cs
       ...Array.from({ length: maxDrives }, (_, i) => {
         const d = g?.drives[i];
         if (!d) return "";
+        if (d.id && g && tbdByGroup.get(g.id)?.has(d.id)) return `TBD (was ${fmtDate(d.drive_date)})`;
         const who = d.instructor_id ? instName.get(d.instructor_id) : "";
         return `${fmtDate(d.drive_date)} ${fmtRange(d.start_time, d.end_time)}${who ? ` (${who})` : ""}`;
       }),

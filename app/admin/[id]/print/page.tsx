@@ -4,6 +4,7 @@ import { db, loadGroups, loadInstructors, loadPlacements, type ClassRow, type Gr
 import { isAdmin } from "@/lib/auth";
 import { fmtDate, fmtRange } from "@/lib/format";
 import PrintButton from "@/components/PrintButton";
+import { loadConflicts, tbdSet } from "@/lib/tbd";
 
 export const dynamic = "force-dynamic";
 
@@ -35,6 +36,7 @@ export default async function PrintSchedule({ params }: { params: Promise<{ id: 
   const byId = new Map(students.map((s) => [s.id, s]));
   const inst = new Map((instructors ?? []).map((i) => [i.id, i]));
   const office = cls.office_phone || process.env.NEXT_PUBLIC_OFFICE_PHONE || "";
+  const conflicts = await loadConflicts(groups.flatMap((g) => g.drives.map((d) => d.id)).filter(Boolean) as string[]);
 
   // A group's main instructor = whoever has the most of its drives.
   const mainOf = (g: GroupRow) => {
@@ -71,6 +73,7 @@ export default async function PrintSchedule({ params }: { params: Promise<{ id: 
             <div className="cards">
               {sections.get(k)!.map((g) => {
                 const kids = placements.filter((p) => p.group_id === g.id).map((p) => byId.get(p.student_id)).filter(Boolean) as StudentRow[];
+                const tbd = tbdSet(g.drives, kids.map((x) => x.id), conflicts);
                 return (
                   <article key={g.id} className="card">
                     <header><h3>{g.name}</h3><span>{g.drives.length ? pattern(g.drives) : ""}</span></header>
@@ -86,9 +89,13 @@ export default async function PrintSchedule({ params }: { params: Promise<{ id: 
                     <ul className="dates">
                       {g.drives.map((d, i) => (
                         <li key={i}>
-                          <b>{fmtDate(d.drive_date)}</b> <span>{fmtRange(d.start_time, d.end_time)}</span>
-                          {d.instructor_id !== k && (
-                            <span className="small"> · {d.instructor_id ? inst.get(d.instructor_id)?.name : "needs instructor"}</span>
+                          {d.id && tbd.has(d.id) ? (
+                            <><b>TBD</b> <span><s>{fmtDate(d.drive_date)}</s> · needs a new date</span></>
+                          ) : (
+                            <>
+                              <b>{fmtDate(d.drive_date)}</b> <span>{fmtRange(d.start_time, d.end_time)}</span>
+                              {d.instructor_id !== k && d.instructor_id && <span className="small"> · {inst.get(d.instructor_id)?.name}</span>}
+                            </>
                           )}
                         </li>
                       ))}

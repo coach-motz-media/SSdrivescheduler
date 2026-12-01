@@ -6,8 +6,9 @@ import { isAdmin } from "@/lib/auth";
 import { fmtDate, fmtRange, nextGroupName, STATUS_LABEL } from "@/lib/format";
 import WeeklyFill from "@/components/WeeklyFill";
 import { emailConfigured, officeEmail } from "@/lib/email";
+import { loadConflicts, tbdReason, tbdSet } from "@/lib/tbd";
 import ConfirmButton from "@/components/ConfirmButton";
-import { addDrive, addGroupQuick, addGroups, autoAssignInstructors, copyGroup, deleteDrive, emailAllFamilies, emailOffice, resendStudentEmail, deleteGroup, deleteStudent, moveStudent, setDriveInstructor, setGroupInstructor, setStatus, unplaceStudent, updateClass } from "../actions";
+import { addDrive, addGroupQuick, addGroups, autoAssignInstructors, copyGroup, deleteDrive, emailAllFamilies, emailOffice, rescheduleDrive, resendStudentEmail, deleteGroup, deleteStudent, moveStudent, setDriveInstructor, setGroupInstructor, setStatus, unplaceStudent, updateClass } from "../actions";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -51,11 +52,15 @@ export default async function ClassPage({
   const totalDrives = allDriveIds.length;
   const suggestedName = nextGroupName(groups.map((g) => g.name));
   const hhmm = (v?: string) => (v && /^\d{2}:\d{2}/.test(v) ? v.slice(0, 5) : "");
-  const coveredDrives = groups.reduce((n, g) => n + g.drives.filter((d) => d.instructor_id).length, 0);
   const placements = await loadPlacements(students.map((s) => s.id));
   const placeOf = new Map(placements.map((p) => [p.student_id, p]));
   const groupName = new Map(groups.map((g) => [g.id, g.name]));
   const inGroup = (gid: string) => students.filter((s) => placeOf.get(s.id)?.group_id === gid);
+  const conflicts = await loadConflicts(allDriveIds);
+  const studentName = new Map(students.map((s) => [s.id, s.first_name]));
+  const tbdByGroup = new Map(groups.map((g) => [g.id, tbdSet(g.drives, students.filter((s) => placeOf.get(s.id)?.group_id === g.id).map((s) => s.id), conflicts)]));
+  const tbdTotal = [...tbdByGroup.values()].reduce((n, x) => n + x.size, 0);
+  const coveredDrives = groups.reduce((n, g) => n + g.drives.filter((d) => d.instructor_id && !(d.id && tbdByGroup.get(g.id)?.has(d.id))).length, 0);
 
   const h = await headers();
   const base = `${h.get("x-forwarded-proto") ?? "https"}://${h.get("host")}`;
@@ -92,7 +97,7 @@ export default async function ClassPage({
         <div className="stat"><b>{waitlist.length}</b><span>on the waitlist</span></div>
         <div className="stat"><b>{notRanked.length}</b><span>haven&apos;t ranked yet</span></div>
         {instructors && totalDrives > 0 && (
-          <div className="stat"><b>{coveredDrives}/{totalDrives}</b><span>drives have an instructor</span></div>
+          <div className="stat"><b>{coveredDrives}/{totalDrives}</b><span>drives set{tbdTotal ? ` · ${tbdTotal} TBD` : ""}</span></div>
         )}
       </div>
 
@@ -149,8 +154,9 @@ export default async function ClassPage({
         ) : (
           <>
             <p className="small">
-              Each group gets the instructor who can make the most of its drives, with no one double-booked. Gaps get a substitute.
-              Drives you set by hand stay as you set them. {coveredDrives < totalDrives && totalDrives > 0 ? `${totalDrives - coveredDrives} drive(s) still need an instructor.` : ""}
+              Each group keeps one instructor for all its drives: the one who can make the most of its dates, with no one double-booked.
+              Any date that instructor or a student in the group can&apos;t make is marked <b>TBD</b> for you to reschedule.
+              Instructors you picked by hand stay. {tbdTotal ? `${tbdTotal} drive(s) are TBD right now.` : ""}
             </p>
             <div className="bar">
               <form action={autoAssignInstructors.bind(null, id)}><button className="go" type="submit">Auto-assign instructors</button></form>
@@ -194,9 +200,17 @@ export default async function ClassPage({
                   const notAvail = d.instructor_id && avail && !avail.has(d.instructor_id);
                   return (
                     <li key={i}>
-                      <b>{fmtDate(d.drive_date)}</b>
+                      <b style={d.id && tbdByGroup.get(g.id)?.has(d.id) ? { textDecoration: "line-through", opacity: 0.6 } : undefined}>{fmtDate(d.drive_date)}</b>
                       <span>
                         <span className="nowrap">{fmtRange(d.start_time, d.end_time)}</span>
+                        {d.id && tbdByGroup.get(g.id)?.has(d.id) && (() => {
+                          const why = tbdReason(d, inGroup(g.id).map((x) => x.id), conflicts);
+                          return (
+                            <span className="pill warn" style={{ marginLeft: 6 }}>
+                              TBD · {why?.kind === "student" ? `${why.studentIds.map((sid) => studentName.get(sid)).join(" & ")} can't make it` : "instructor can't make it"}
+                            </span>
+                          );
+                        })()}
                         {instructors && d.id && (
                           <form action={setDriveInstructor.bind(null, id, d.id)} className="inline" style={{ marginTop: 4 }}>
                             <select
@@ -230,10 +244,18 @@ export default async function ClassPage({
                   {g.drives.map((d) => d.id && (
                     <li key={d.id}>
                       <b>{fmtDate(d.drive_date)}</b>
-                      <form action={deleteDrive.bind(null, id, d.id)} className="inline">
-                        <span className="nowrap small">{fmtRange(d.start_time, d.end_time)}</span>
-                        <ConfirmButton question={`Remove the ${fmtDate(d.drive_date)} drive from ${g.name}?`}>Remove</ConfirmButton>
-                      </form>
+                      <span>
+                        <form action={deleteDrive.bind(null, id, d.id)} className="inline">
+                          <span className="nowrap small">{fmtRange(d.start_time, d.end_time)}</span>
+                          <ConfirmButton question={`Remove the ${fmtDate(d.drive_date)} drive from ${g.name}?`}>Remove</ConfirmButton>
+                        </form>
+                        <form action={rescheduleDrive.bind(null, id, d.id)} className="inline" style={{ marginTop: 4 }}>
+                          <input name="date" placeholder="New date" aria-label="New date" style={{ minHeight: 34, padding: "4px 8px", fontSize: 14, width: 96 }} />
+                          <input name="start" type="time" defaultValue={d.start_time.slice(0, 5)} aria-label="New start" style={{ minHeight: 34, padding: "4px 6px", fontSize: 14 }} />
+                          <input name="end" type="time" defaultValue={d.end_time.slice(0, 5)} aria-label="New end" style={{ minHeight: 34, padding: "4px 6px", fontSize: 14 }} />
+                          <button className="x" type="submit">Reschedule</button>
+                        </form>
+                      </span>
                     </li>
                   ))}
                 </ul>
